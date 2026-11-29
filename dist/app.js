@@ -5,7 +5,9 @@ import {LANGUAGE_KEY,hasHanText,translate} from './i18n.js';
 import {createMiniTool,createPreferences,topInset} from './minitool.js';
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const miniTool=createMiniTool(window.xhs);
-const preferences=createPreferences(miniTool);
+let localStore=null;
+try{const t='zizishou:probe';localStorage.setItem(t,'1');localStorage.removeItem(t);localStore=localStorage}catch{}
+const preferences=createPreferences(miniTool,localStore);
 let state=cloneState(DEFAULT),filter='全部团子',counter=1,toastTimer,gallery=[],history=[];
 let language='zh',languageChanged=false;
 let favorites=[],favoritesReady,loadingFavorites=true,savingFavorite=false;
@@ -63,6 +65,7 @@ async function loadFavorites(){
  loadingFavorites=false;
  if(record.ok)favorites=(record.value||[]).slice(0,500).map(cloneState);
  $('#favorites-storage-status').hidden=record.ok;
+ $('#favorites-storage-reason').textContent=record.ok?'':(preferences.issue(FAVORITES_KEY)||'');
  $('#favorite-count').hidden=!record.ok;
  renderSaved();
  if(record.ok)renderGallery();
