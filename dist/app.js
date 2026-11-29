@@ -1,4 +1,4 @@
-import {earSegments,PARTS,ACCESSORIES,FRESH_LOOKS,ANIMALS,ANIMAL_LOOKS,animalForEar,randomAnimalState,DEFAULT,FAVORITES_KEY,cloneState,values,composeParts,compose,faceSpacing,hasOwn,validState} from './model.js';
+import {earSegments,PARTS,ACCESSORIES,FRESH_LOOKS,ANIMALS,ANIMAL_LOOKS,animalForEar,randomAnimalState,DEFAULT,FAVORITES_KEY,cloneState,values,composeParts,compose,faceSpacing,hasOwn,validState,MY_PARTS_KEY,STASH_SLOTS,readMyParts,addMyPart,removeMyPart,stashSample,applyMyPart,sprinkleMyParts,randomSides,flipSide,currentSide,decorSideOf,reorderVisible} from './model.js';
 import {drawShareCard} from './share.js';
 import {RECENT_KEY,EYE_MOODS,cleanRecent,usePart,partTray,clearFace,compactDock,anchorTop} from './picker.js';
 import {LANGUAGE_KEY,hasHanText,translate} from './i18n.js';
@@ -6,7 +6,7 @@ import {createMiniTool,createPreferences,topInset} from './minitool.js';
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const miniTool=createMiniTool(window.xhs);
 let localStore=null;
-try{const t='zizishou:probe';localStorage.setItem(t,'1');localStorage.removeItem(t);localStore=localStorage}catch{}
+try{const t='zizishou:probe';localStorage.setItem(t,'1');localStorage.removeItem(t);localStore=localStorage}catch(error){}
 const preferences=createPreferences(miniTool,localStore);
 let state=cloneState(DEFAULT),filter='全部团子',counter=1,toastTimer,gallery=[],history=[];
 let language='zh',languageChanged=false;
@@ -28,6 +28,7 @@ function applyLanguage(){
  document.querySelector('meta[name="description"]').content=translate('捏一只属于你的字字兽。选小狗、小猫、兔兔或更多小动物，自由拼装颜文字。',language);
  $$('[data-language]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.language===language)));queueDock();
 }
+let mine={},mineReady;
 const trays=new Map();
 const categories=['全部团子',...ANIMALS.map(x=>x.name),'新到表情','小恶魔','小天使','开心','撒娇','困困','委屈'];
 const customKeys={ears:['left','right','leftOuter','leftFrame','leftInner','rightInner','rightFrame','rightOuter'],eyes:['eyeLeft','eyeRight'],mouth:['mouth'],decor:['prefix','suffix','blushLeft','blushRight']};
@@ -48,7 +49,7 @@ function replaceContents(node,...children){
  node.textContent='';
  node.append(...children);
 }
-function toast(message){setText($('#toast'),message);$('#toast').classList.add('visible');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').classList.remove('visible'),2400)}
+function toast(message,tone=''){setText($('#toast'),message);$('#toast').classList.toggle('toast-pink',tone==='pink');$('#toast').classList.add('visible');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').classList.remove('visible'),2400)}
 function checkpoint(){history.push(cloneState(state));if(history.length>40)history.shift()}
 function rememberPart(key,index){
  recent=usePart(recent,key,index);
@@ -126,13 +127,14 @@ function takeCreature(s){
  selectText();
 }
 function renderSaved(){$('#favorite-count').textContent=favorites.length;$('#save').setAttribute('aria-pressed',String(hasSaved(state)));setText($('#save'),hasSaved(state)?'♥ 已收藏':'♡ 收藏');$$('.nav-item').forEach(b=>{if(b.dataset.view==='favorites')localizedAttr(b,'aria-label',`我的收藏，${favorites.length}只团子`)})}
-let renderedFaceParts,highlightTimer;
+let renderedFaceParts,renderedFaceKeys,highlightTimer;
 // 拾 11-23：随机、一键穿搭、新到的小表情、集合里的「捏捏」、清空，都是整只换掉，不需要标出哪里变了，所以跳过强调。
 let quietFace=false;
 function renderFace(){
  const quiet=quietFace;quietFace=false;
  const parts=composeParts(state);
- if(renderedFaceParts&&renderedFaceParts.size===parts.length&&parts.every(([key,text])=>renderedFaceParts.get(key)===text))return;
+ const partKeys=parts.map(([k])=>k).join();/* 拖动只换顺序、字不变时也要重画 */
+ if(renderedFaceParts?.size===parts.length&&renderedFaceKeys===partKeys&&parts.every(([key,text])=>renderedFaceParts.get(key)===text))return;
 
  const preview=document.createDocumentFragment();
  for(const [key,text] of parts){
@@ -149,7 +151,7 @@ function renderFace(){
  replaceContents(face,preview.cloneNode(true));
  replaceContents($('#slot-preview'),preview);
  $('#puppy').classList.toggle('long-puppy',Array.from(face.textContent).length>27);
- renderedFaceParts=new Map(parts);
+ renderedFaceParts=new Map(parts);renderedFaceKeys=partKeys;
 
  clearTimeout(highlightTimer);
  if(face.querySelector('.preview-change')){
@@ -172,16 +174,75 @@ function render(){
  renderSaved();
 }
 function sample(k,x){if(k==='ears')return x.v[0]+'◦'+x.v[1];if(k==='eyes')return x.v[0]+' '+x.v[1];if(k==='mouth')return x.v;return x.v.join('')||'—'}
-function buildFamilies(){ANIMALS.forEach(animal=>{const look=ANIMAL_LOOKS.find(x=>x.id===animal.id);const b=button('family-option','',()=>change(()=>{state.ears=animal.earIndex;customKeys.ears.forEach(k=>delete state.custom[k]);rememberPart('ears',state.ears);/* 狐狸自带爪爪：没戴手时自动配上；换走时只撤掉自动配的那副 */const a=state.accessories;if(autoHands&&a.hands===autoHands&&animal.hands!==autoHands){a.hands=0;autoHands=0}if(animal.hands&&!a.hands){a.hands=animal.hands;autoHands=animal.hands;accessorySlots.hands.forEach(s=>delete state.custom[s])}}));b.dataset.animal=animal.id;localizedAttr(b,'aria-label','捏一只'+animal.name);b.append(el('span','kaomoji',compose(look.state)),el('small','',animal.name));$('#families').append(b)})}
+function buildFamilies(){ANIMALS.forEach(animal=>{const look=ANIMAL_LOOKS.find(x=>x.id===animal.id);const b=button('family-option','',()=>change(()=>{state.ears=animal.earIndex;delete state.order;customKeys.ears.forEach(k=>delete state.custom[k]);rememberPart('ears',state.ears);/* 狐狸自带爪爪：没戴手时自动配上；换走时只撤掉自动配的那副 */const a=state.accessories;if(autoHands&&a.hands===autoHands&&animal.hands!==autoHands){a.hands=0;autoHands=0}if(animal.hands&&!a.hands){a.hands=animal.hands;autoHands=animal.hands;accessorySlots.hands.forEach(s=>delete state.custom[s])}}));b.dataset.animal=animal.id;localizedAttr(b,'aria-label','捏一只'+animal.name);b.append(el('span','kaomoji',compose(look.state)),el('small','',animal.name));$('#families').append(b)})}
 function buildCustom(k){const details=el('details','custom-editor');details.append(el('summary','','自己输入'+(k==='decor'?'前后装饰':labels[k].replace('选择','').replace('换一对小',''))));const grid=el('div','custom-fields');(k==='ears'?['left','right']:customKeys[k]).forEach(key=>{const label=el('label','',names[key]);const input=el('input');input.type='text';input.dir='ltr';input.dataset.custom=key;localizedAttr(input,'aria-label',names[key]+'自定义');input.autocomplete='off';input.spellcheck=false;input.addEventListener('focus',checkpoint);input.addEventListener('input',()=>{state.custom[key]=Array.from(input.value.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/gu,'')).slice(0,16).join('');render()});label.append(input);grid.append(label)});details.append(grid);return details}
+// 2026-11-28 拾：每一格都有一个「塞素材」的地方。只有点了「塞进素材区」才留下来，排在那一格最前面，随机也会抽到。
+const stashLists=new Map();
+// 2026-11-28 拾：单边的装饰和尾巴，选中后再点一下＝换左右（其他零件仍是「再点一下回到上一个」）。
+function doFlip(kind){const f=flipSide(state,kind);if(!f)return false;change(()=>{state=f},{remember:false});toast(currentSide(state,kind)==='left'?'换到左边啦':'换到右边啦');return true}
+function flipHint(kind){if(currentSide(state,kind))toast('再点一下，可以换到另一边')}
+// 拾 01:16：单边的零件在名字后面用括号写清楚放在哪一边
+const STASH_LABELS={tail:'尾巴（后）',prefix:'前面的小装饰（左）',suffix:'后面的小装饰（右）'};
+async function saveMine(next){
+ if(!await mineReady||!await preferences.write(MY_PARTS_KEY,next)){toast('素材没能保存，可以稍后再试');return false}
+ mine=next;return true;
+}
+// 小工具版：素材存在小红书存储里（读不到时退回本机，见 minitool.js），读到以后把每一格重画一遍
+async function loadMine(){
+ const record=await preferences.read(MY_PARTS_KEY,value=>!!value&&typeof value==='object'&&!Array.isArray(value));
+ if(!record.ok)return false;
+ const raw=JSON.stringify(record.value||{});
+ mine=readMyParts({getItem:()=>raw});
+ trays.forEach(tray=>{if(STASH_SLOTS[tray.key])renderMine(tray)});
+ return true;
+}
+function renderMine(tray){
+ const k=tray.key;
+ for(const key of [...tray.buttons.keys()])if(typeof key==='string'){tray.buttons.get(key).remove();tray.buttons.delete(key)}
+ (mine[k]||[]).forEach(entry=>{
+  const id='m:'+entry.id;
+  const b=button('choice my-choice','',()=>{const on=Object.entries(entry.v).every(([x,v])=>state.custom[x]===v)&&(k!=='tail'||!!state.accessories.tail);if(on&&(k==='decor'||k==='tail')&&doFlip(k))return;change(()=>{state=applyMyPart(state,k,entry);if(k==='decor'&&state.sides)delete state.sides.decor});rememberPart(k,id);if(k==='decor'||k==='tail')flipHint(k)});
+  const face=el('span','kaomoji',stashSample(k,entry.v));const tag=el('small','','我的');if(entry.name)tag.append(document.createTextNode(' · '+entry.name));
+  localizedAttr(b,'aria-label','我的素材');b.title=entry.name||stashSample(k,entry.v);b.append(face,tag);tray.buttons.set(id,b);
+ });
+ tray.allowReorder=true;tray.lastOrder=null;updateTray(tray);tray.allowReorder=false;renderStashList(k);
+}
+function renderStashList(k){
+ const list=stashLists.get(k);if(!list)return;list.replaceChildren();
+ (mine[k]||[]).forEach((entry,i)=>{const chip=el('span','stash-chip');chip.append(el('span','kaomoji',stashSample(k,entry.v)));if(entry.name)chip.append(el('small','',entry.name));
+  const del=button('stash-delete','×',async()=>{if(await saveMine(removeMyPart(mine,k,i))){const t=trays.get(k);if(t)renderMine(t);toast('删掉啦')}});localizedAttr(del,'aria-label','删掉');chip.append(del);list.append(chip)});
+ list.hidden=!(mine[k]||[]).length;
+}
+function buildStash(k){
+ const details=el('details','custom-editor stash-editor');details.append(el('summary','','＋ 塞一个自己的素材'));
+ const grid=el('div','custom-fields');const inputs={};
+ STASH_SLOTS[k].forEach(slot=>{const label=el('label','',STASH_LABELS[slot]||names[slot]);const input=el('input');input.type='text';input.dir='ltr';input.autocomplete='off';input.spellcheck=false;localizedAttr(input,'aria-label',names[slot]);inputs[slot]=input;label.append(input);grid.append(label)});
+ const nameLabel=el('label','','名字（可不填）');const nameInput=el('input','stash-name');nameInput.type='text';nameInput.autocomplete='off';nameInput.maxLength=12;nameLabel.append(nameInput);grid.append(nameLabel);
+ const add=button('stash-add','塞进素材区',async()=>{
+  const values={};for(const [slot,input]of Object.entries(inputs))values[slot]=input.value;
+  const {mine:next,result,entry:result_entry}=addMyPart(mine,k,values,nameInput.value);
+  if(result==='empty'){toast('先填一个零件再塞哦');return}
+  if(result==='duplicate'){toast('这个素材已经在里面啦');return}
+  if(!await saveMine(next))return;
+  Object.values(inputs).forEach(x=>x.value='');nameInput.value='';
+  change(()=>{state=applyMyPart(state,k,result_entry)});rememberPart(k,'m:'+result_entry.id);
+  const t=trays.get(k);if(t){renderMine(t);t.grid.scrollLeft=0}
+  toast('塞进去啦，已经换上了','pink');
+ });
+ const list=el('div','stash-list');stashLists.set(k,list);
+ grid.append(add);details.append(grid,list);renderStashList(k);return details;
+}
 function syncCustom(){const v=values(state);$$('[data-custom]').forEach(input=>input.value=v[input.dataset.custom])}
 function updateTray(tray){
  const result=partTray(tray.key,{recent,expanded:tray.rail||tray.expanded,query:tray.query,mood:tray.mood});
- const visible=new Set(result.visible),order=[...((tray.key==='decor'||hasOwn(ACCESSORIES,tray.key))&&visible.has(0)?[0]:[]),...result.visible,...tray.buttons.keys()].filter((x,i,a)=>a.indexOf(x)===i);
+ const myKeys=[...tray.buttons.keys()].filter(x=>typeof x==='string'),q=(tray.query||'').trim().toLowerCase();
+ const myShown=myKeys.filter(id=>{if(tray.key==='eyes'&&tray.mood&&tray.mood!=='常用')return false;if(!q)return true;const b=tray.buttons.get(id);return (b.textContent+' '+(b.title||'')).toLowerCase().includes(q)});
+ const recentFirst=(recent[tray.key]||[]).filter(x=>result.visible.includes(x)||myShown.includes(x));
+ const visible=new Set([...result.visible,...myShown]),order=[...((tray.key==='decor'||Object.hasOwn(ACCESSORIES,tray.key))&&visible.has(0)?[0]:[]),...recentFirst,...myShown,...result.visible,...tray.buttons.keys()].filter((x,i,a)=>a.indexOf(x)===i);
  const focused=document.activeElement;
  if(tray.lastOrder!==order.join(',')&&(!tray.rail||!tray.lastOrder||tray.allowReorder)){tray.grid.append(...order.map(i=>tray.buttons.get(i)));tray.lastOrder=order.join(',')}
- tray.buttons.forEach((b,i)=>{b.hidden=!visible.has(i);b.classList.toggle('recent-choice',(recent[tray.key]||[]).includes(i));localizedAttr(b,'title',((recent[tray.key]||[]).includes(i)?'最近使用 · ':'')+tray.items[i].name)});
- setText(tray.count,`${result.visible.length} / ${result.total} 个零件`);
+ tray.buttons.forEach((b,i)=>{b.hidden=!visible.has(i);b.classList.toggle('recent-choice',(recent[tray.key]||[]).includes(i));if(typeof i==='string')return;localizedAttr(b,'title',((recent[tray.key]||[]).includes(i)?'最近使用 · ':'')+tray.items[i].name)});
+ setText(tray.count,`${result.visible.length+myShown.length} / ${result.total+myShown.length} 个零件`);
  tray.empty.hidden=result.total>0;tray.toggle.hidden=tray.rail||!result.hasMore;setText(tray.toggle,tray.expanded?'收起，只看常用 ▴':'展开全部 ▾');tray.toggle.setAttribute('aria-expanded',String(tray.expanded));
  if(tray.moodHost)[...tray.moodHost.children].forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.mood===tray.mood)));
  if(focused&&tray.grid.contains(focused)&&!focused.hidden&&document.activeElement!==focused)focused.focus({preventScroll:true});fitTray(tray);
@@ -191,7 +252,7 @@ function buildPart(k,open=true){
  const section=el(open?'section':'details','picker-section');section.id='picker-'+k;
  const heading=el(open?'div':'summary','picker-heading'),count=el('span');heading.append(el('h3','',labels[k]),count);section.append(heading);
  const grid=el('div','choices expanded-choices part-rail');grid.id='choices-'+k;
- const empty=el('p','part-empty','没有找到，试试换个名字，或展开下方自定义。');empty.hidden=true;
+ const empty=el('p','part-empty','没有找到，试试换个名字，或者在下面塞一个自己的素材。');empty.hidden=true;
  const tray={key:k,grid,count,empty,expanded:false,rail:true,query:'',mood:'常用',buttons:new Map(),items:PARTS[k]};
  if(k==='eyes'){
   const moods=el('div','mood-tabs');localizedAttr(moods,'aria-label','眼睛心情');
@@ -203,11 +264,11 @@ function buildPart(k,open=true){
   search.addEventListener('input',()=>{tray.query=search.value;tray.expanded=false;updateTray(tray)});tray.search=search;section.append(search);
  }
  PARTS[k].forEach((x,i)=>{
-  const b=button('choice'+(k==='decor'&&i===0?' none-choice':''),'',()=>{const cur=state[k];if(cur===i&&prevPick[k]===undefined)return;change(()=>{if(cur===i){state[k]=prevPick[k];delete prevPick[k]}else{prevPick[k]=cur;state[k]=i}customKeys[k].forEach(key=>delete state.custom[key]);rememberPart(k,state[k])})});
+  const b=button('choice'+(k==='decor'&&i===0?' none-choice':''),'',()=>{const cur=state[k];if(k==='decor'&&cur===i&&!customKeys.decor.some(x=>Object.hasOwn(state.custom,x))&&doFlip('decor'))return;if(cur===i&&prevPick[k]===undefined)return;change(()=>{if(cur===i){state[k]=prevPick[k];delete prevPick[k]}else{prevPick[k]=cur;state[k]=i}customKeys[k].forEach(key=>delete state.custom[key]);if(k==='decor'&&state.sides)delete state.sides.decor;rememberPart(k,state[k])});if(k==='decor'&&cur!==i)flipHint('decor')});
   b.dataset.choice=k;b.dataset.index=i;localizedAttr(b,'aria-label',labels[k]+'：'+x.name);b.append(el('span','kaomoji',sample(k,x)),el('small','',x.name));tray.buttons.set(i,b);
  });
  tray.toggle=button('expand-parts','展开全部 ▾',()=>{tray.expanded=!tray.expanded;updateTray(tray)});tray.toggle.setAttribute('aria-controls',grid.id);
- trays.set(k,tray);section.append(empty,grid,tray.toggle,buildCustom(k));return section;
+ trays.set(k,tray);section.append(empty,grid,tray.toggle,buildStash(k));renderMine(tray);return section;
 }
 function buildAccessories(rows=[['horns','小恶魔角'],['tail','小尾巴'],['wings','天使翅膀']],title='角、尾巴与翅膀',note='三种可以一起戴',id='picker-accessories'){
  const section=el('section','picker-section accessory-section');section.id=id;const h=el('div','picker-heading');h.append(el('h3','',title),el('span','',note));section.append(h);
@@ -215,8 +276,8 @@ function buildAccessories(rows=[['horns','小恶魔角'],['tail','小尾巴'],['
   const row=el('fieldset','accessory-row'),legend=el('legend','',label),count=el('span','accessory-count');legend.append(count);row.append(legend);
   const grid=el('div','accessory-choices part-rail');grid.id='choices-'+key;const empty=el('p','part-empty');empty.hidden=true;
   const tray={key,grid,count,empty,expanded:false,rail:true,query:'',mood:'常用',buttons:new Map(),items:ACCESSORIES[key]};
-  ACCESSORIES[key].forEach((x,i)=>{const b=button('choice accessory-choice'+(i===0?' none-choice':''),'',()=>{const cur=state.accessories[key]||0;let selected;if(cur===i){if(prevPick[key]===undefined&&i===0)return;selected=prevPick[key]==null?0:prevPick[key];delete prevPick[key]}else{prevPick[key]=cur;selected=i}if(key==='hands')autoHands=0;change(()=>{state.accessories[key]=selected;accessorySlots[key].forEach(slot=>delete state.custom[slot]);rememberPart(key,selected)})});b.dataset.accessory=key;b.dataset.index=i;localizedAttr(b,'aria-label',x.name);b.append(el('span','kaomoji',i===0?'—':Array.isArray(x.v)?x.v.join('\u200e ◦ \u200e'):x.v.trim()),el('small','',x.name));tray.buttons.set(i,b)});
-  tray.toggle=button('expand-parts','展开全部 ▾',()=>{tray.expanded=!tray.expanded;updateTray(tray)});tray.toggle.setAttribute('aria-controls',grid.id);trays.set(key,tray);row.append(grid,tray.toggle);section.append(row);
+  ACCESSORIES[key].forEach((x,i)=>{const b=button('choice accessory-choice'+(i===0?' none-choice':''),'',()=>{const cur=state.accessories[key]||0;if(key==='tail'&&i!==0&&cur===i&&!Object.hasOwn(state.custom,'tail')&&doFlip('tail'))return;if(key==='tail'&&i!==0&&cur!==i)setTimeout(()=>flipHint('tail'));let selected;if(cur===i){if(prevPick[key]===undefined&&i===0)return;selected=prevPick[key]??0;delete prevPick[key]}else{prevPick[key]=cur;selected=i}if(key==='hands')autoHands=0;change(()=>{state.accessories[key]=selected;accessorySlots[key].forEach(slot=>delete state.custom[slot]);rememberPart(key,selected)})});b.dataset.accessory=key;b.dataset.index=i;localizedAttr(b,'aria-label',x.name);b.append(el('span','kaomoji',i===0?'—':Array.isArray(x.v)?x.v.join('\u200e ◦ \u200e'):x.v.trim()),el('small','',x.name));tray.buttons.set(i,b)});
+  tray.toggle=button('expand-parts','展开全部 ▾',()=>{tray.expanded=!tray.expanded;updateTray(tray)});tray.toggle.setAttribute('aria-controls',grid.id);trays.set(key,tray);row.append(grid,tray.toggle,buildStash(key));renderMine(tray);section.append(row);
  }
  return section;
 }
@@ -263,7 +324,7 @@ function matches(s){
  return PARTS.eyes[s.eyes].mood===filter;
 }
 function renderGallery(){replaceContents($('#gallery'),...gallery.filter(matches).slice(0,12).map(card))}
-function newRandom(animalId=null,mood=null){const chosen=animalId||ANIMALS[Math.floor(Math.random()*ANIMALS.length)].id;const s=cloneState(randomAnimalState(chosen,mood));for(const k of Object.keys(ACCESSORIES))s.accessories[k]=k!=='horns'&&Math.random()<.2?1+Math.floor(Math.random()*(ACCESSORIES[k].length-1)):0;return s}
+function newRandom(animalId=null,mood=null){const chosen=animalId||ANIMALS[Math.floor(Math.random()*ANIMALS.length)].id;const s=cloneState(randomAnimalState(chosen,mood));for(const k of Object.keys(ACCESSORIES))s.accessories[k]=k!=='horns'&&Math.random()<.2?1+Math.floor(Math.random()*(ACCESSORIES[k].length-1)):0;return randomSides(sprinkleMyParts(s,mine))}
 function refreshGallery(){
  const moods=['开心','撒娇','困困','委屈'];
  gallery=[...ANIMAL_LOOKS,...FRESH_LOOKS,...looks].map(look=>cloneState(look.state));
@@ -399,14 +460,20 @@ function earSlots(side){
  return segments.filter(([key,def])=>hasOwn(state.custom,key)||def.trim()!=='')
   .map(([key,def])=>({key,label:names[key],def}));
 }
+// 2026-11-28 拾：拆零件里的格子按颜文字里真实的先后排；长按一块拖到别的位置，颜文字跟着换顺序。
+const EAR_PIECES=new Set(['leftOuter','leftFrame','leftInner','rightInner','rightFrame','rightOuter']);
+const slotLabels=Object.fromEntries(slotOrder.map(([k,l,n])=>[k,[l,n]]));
+function earPieceDefault(key){const side=key.startsWith('left')?'left':'right';const seg=earSegments({},PARTS.ears[state.ears],side).find(([k])=>k===key);return seg?seg[1]:''}
 function renderSlots(){
- const box=$('#slot-list');box.textContent='';
- for(const [key,label,needs] of slotOrder){
+ const box=$('#slot-list');box.replaceChildren();
+ for(const [key] of composeParts(state)){
+  if(key==='leftGap'||key==='rightGap')continue;
+  if(EAR_PIECES.has(key)){const def=earPieceDefault(key);if(Object.hasOwn(state.custom,key)||def.trim()!==''){const c=pieceChip({key,label:names[key],def});c.dataset.key=key;box.append(c)}continue}
+  const [label,needs]=slotLabels[key]||[names[key]||key];
   if(needs&&!state.accessories[needs])continue;
-  if(key==='left'||key==='right'){const subs=earSlots(key);if(subs){subs.forEach(sub=>box.append(pieceChip(sub)));continue}}
-  const has=hasOwn(state.custom,key),deleted=has&&state.custom[key]==='';
+  const has=Object.hasOwn(state.custom,key),deleted=has&&state.custom[key]==='';
   if(!deleted&&!has&&slotDefault(key)==='')continue;
-  const chip=el('div','slot-chip'+(deleted?' is-deleted':''));chip.append(el('small','',label));
+  const chip=el('div','slot-chip'+(deleted?' is-deleted':''));chip.dataset.key=key;chip.append(el('small','',label));
   if(deleted){chip.append(button('slot-restore','↺ 恢复',()=>{delete state.custom[key];render();syncCustom();renderSlots()}))}
   else{const input=el('input');input.type='text';input.dir='ltr';input.value=slotValue(key);input.spellcheck=false;input.autocomplete='off';localizedAttr(input,'aria-label',label);
    input.addEventListener('input',()=>{state.custom[key]=cleanSlot(input.value);render();syncCustom()});
@@ -414,6 +481,37 @@ function renderSlots(){
    chip.append(input,del)}
   box.append(chip)}
 }
+// 长按拖动：按住格子（输入框和 × 以外的地方）约 0.35 秒，格子浮起来，拖到想去的位置松手。
+(function setupSlotDrag(){
+ const box=$('#slot-list'),dialog=$('#slot-edit');let timer=0,startX=0,startY=0,pending=null,drag=null;
+ const clear=()=>{clearTimeout(timer);timer=0;pending=null};
+ function begin(chip,x,y){
+  clear();const r=chip.getBoundingClientRect();const ghost=chip.cloneNode(true);ghost.classList.add('drag-ghost');ghost.style.width=r.width+'px';ghost.style.height=r.height+'px';dialog.append(ghost);
+  drag={chip,ghost,dx:x-r.left,dy:y-r.top,before:[...box.children].map(c=>c.dataset.key).join()};chip.classList.add('is-dragging');document.body.classList.add('slot-dragging');navigator.vibrate?.(12);move(x,y);
+ }
+ function move(x,y){
+  if(!drag)return;drag.ghost.style.left=(x-drag.dx)+'px';drag.ghost.style.top=(y-drag.dy)+'px';
+  const target=document.elementFromPoint(x,y)?.closest('.slot-chip');
+  if(!target||target===drag.chip||!box.contains(target))return;
+  const r=target.getBoundingClientRect();const after=x>r.left+r.width/2;
+  if(after){if(target.nextSibling!==drag.chip)target.after(drag.chip)}else if(target.previousSibling!==drag.chip)target.before(drag.chip);
+ }
+ function end(){
+  if(!drag){clear();return}
+  const {chip,ghost,before}=drag;drag=null;ghost.remove();chip.classList.remove('is-dragging');document.body.classList.remove('slot-dragging');
+  const keys=[...box.children].map(c=>c.dataset.key).filter(Boolean);
+  if(keys.join()===before)return;
+  checkpoint();state=reorderVisible(state,keys);render();syncCustom();renderSlots();
+ }
+ const startable=e=>{const chip=e.target.closest('.slot-chip');if(!chip||!box.contains(chip)||e.target.closest('button,input'))return null;return chip};
+ box.addEventListener('touchstart',e=>{const chip=startable(e);if(!chip||e.touches.length>1)return;const t=e.touches[0];startX=t.clientX;startY=t.clientY;pending=chip;timer=setTimeout(()=>begin(chip,startX,startY),350)},{passive:true});
+ box.addEventListener('touchmove',e=>{const t=e.touches[0];if(drag){e.preventDefault();move(t.clientX,t.clientY)}else if(pending&&Math.hypot(t.clientX-startX,t.clientY-startY)>8)clear()},{passive:false});
+ box.addEventListener('touchend',end);box.addEventListener('touchcancel',end);
+ box.addEventListener('mousedown',e=>{if(e.button!==0)return;const chip=startable(e);if(!chip)return;e.preventDefault();startX=e.clientX;startY=e.clientY;pending=chip;timer=setTimeout(()=>begin(chip,startX,startY),250)});
+ addEventListener('mousemove',e=>{if(drag)move(e.clientX,e.clientY);else if(pending&&Math.hypot(e.clientX-startX,e.clientY-startY)>4)begin(pending,e.clientX,e.clientY)});
+ addEventListener('mouseup',end);
+ box.addEventListener('contextmenu',e=>{if(drag||pending)e.preventDefault()});
+})();
 function openSlots(){checkpoint();render();renderSlots();$('#slot-edit').showModal()}
 $('#puppy').addEventListener('click',openSlots);
 $('#puppy').addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();openSlots()}});
@@ -525,6 +623,7 @@ function boot(){
  applyLanguage();
  favoritesReady=loadFavorites();
  recentReady=loadRecent();
+ mineReady=loadMine();
  const languageReady=loadLanguage();
  $$('[data-language]').forEach(button=>button.addEventListener('click',async()=>{
   const chosen=button.dataset.language;

@@ -65,12 +65,7 @@ export const DEFAULT={ears:1,eyes:0,mouth:0,decor:1,custom:{},accessories:{horns
 export const FAVORITES_KEY='puppy-factory:favorites';
 export function hasOwn(object,key){return Object.prototype.hasOwnProperty.call(object,key)}
 function partValue(value,fallback){return value==null?fallback:value}
-export function cloneState(s){
-  return Object.assign({},s,{
-    custom:Object.assign({},s.custom),
-    accessories:Object.assign({horns:0,tail:0,wings:0,hands:0},s.accessories)
-  });
-}
+export function cloneState(s){const out={...s,custom:{...s.custom},accessories:{horns:0,tail:0,wings:0,hands:0,...s.accessories}};if(s.sides)out.sides={...s.sides};else delete out.sides;if(Array.isArray(s.order))out.order=[...s.order];else delete out.order;return out}
 // 2026-11-23 界（拾提）：带脸框的耳朵（如 ૮(ᐢ ）拆成三块：外耳、脸边、内侧，可以只删里面的小耳朵
 export const EAR_FRAMES=new Set(['(',')','₍','₎','꒰','꒱','[',']','（','）','ʕ','ʔ']);
 export function earPieces(str,side){
@@ -142,6 +137,37 @@ function insertInside(segments,hand,side){
   else if(side==='left')segments.push(hand);
   else segments.unshift(hand);
 }
+// 单边：只有前装饰或只有后装饰（腮红不算）。返回它本来在哪边。
+export function oneSide(prefix,suffix){const p=!!(prefix||'').trim(),q=!!(suffix||'').trim();return p&&!q?'left':q&&!p?'right':null}
+// 挪到另一边时，把贴着脸那一侧的空格也翻过去：' っ' → 'っ '，'✿ ' → ' ✿'
+function moveLeft(text){const m=/^(\s*)([\s\S]*?)(\s*)$/u.exec(text);return m[2]+m[1]+m[3]}
+function moveRight(text){const m=/^(\s*)([\s\S]*?)(\s*)$/u.exec(text);return m[1]+m[3]+m[2]}
+// 2026-11-28 拾：「拆零件」里长按拖动排顺序。state.order 记一串零件名，按它重排；
+// 没在 order 里的零件（比如后来才戴上的翅膀）跟在它原来前面那一块后面。
+export const ORDER_KEYS=['prefix','wingLeft','handLeft','leftOuter','leftFrame','leftInner','left','hornLeft','blushLeft','eyeLeft','leftGap','mouth','rightGap','eyeRight','blushRight','hornRight','rightInner','rightFrame','rightOuter','right','handRight','wingRight','tail','suffix'];
+function applyOrder(order,segments){
+  if(!Array.isArray(order)||!order.length)return segments;
+  const byKey=new Map(segments.map(x=>[x[0],x]));
+  const out=order.filter(k=>byKey.has(k)).map(k=>byKey.get(k));
+  const placed=new Set(out.map(x=>x[0]));
+  // 脸左半边的零件贴着它前面那一块，右半边的贴着它后面那一块（比如右内侧的空格跟着右脸边走）
+  const mid=segments.findIndex(x=>x[0]==='mouth');
+  const pending=segments.map((seg,i)=>[seg,i]).filter(([seg])=>!placed.has(seg[0]));
+  for(const [seg,i] of pending){
+    let at=-1;
+    if(i>mid){for(let j=i+1;j<segments.length;j++){const idx=out.findIndex(x=>x[0]===segments[j][0]);if(idx>=0){at=idx;break}}}
+    if(at<0){at=0;for(let j=i-1;j>=0;j--){const idx=out.findIndex(x=>x[0]===segments[j][0]);if(idx>=0){at=idx+1;break}}}
+    out.splice(at,0,seg);placed.add(seg[0]);
+  }
+  return out;
+}
+// 拖动：只记看得见的那几块的先后；嘴巴两边的空格跟着嘴巴走，
+// 纯空格、空着的零件不记，交给 applyOrder 跟在原来前面那一块后面。
+export function reorderVisible(s,visibleKeys){
+  const out=cloneState(s);
+  out.order=visibleKeys.flatMap(k=>k==='mouth'?['leftGap','mouth','rightGap']:[k]).filter(k=>ORDER_KEYS.includes(k));
+  return out;
+}
 export function composeParts(s){
   const custom=s.custom||{};
   const accessories=s.accessories||{};
@@ -160,9 +186,19 @@ export function composeParts(s){
     trimEarEdge(left,'end');
     trimEarEdge(right,'start');
   }
-  return [
-    ['prefix',face.prefix],
-    ['wingLeft',accessories.wings?partValue(custom.wingLeft,wings[0]):''],
+  // 2026-11-28 拾：单边的装饰和尾巴可以换左右（state.sides）。只挪位置，字形不镜像。
+  const sides=s.sides||{};
+  let prefix=face.prefix,suffix=face.suffix;
+  const decorSide=oneSide(prefix,suffix);
+  if(decorSide&&sides.decor&&sides.decor!==decorSide){
+    if(decorSide==='left'){suffix=moveRight(prefix);prefix=''}else{prefix=moveLeft(suffix);suffix=''}
+  }
+  const tailText=accessories.tail?(custom.tail??tail):'';
+  const tailLeft=!!tailText.trim()&&sides.tail==='left';
+  return fixBidiSegments(applyOrder(s.order,[
+    ['prefix',prefix],
+    ...(tailLeft?[['tail',moveLeft(tailText)]]:[]),
+    ['wingLeft',accessories.wings?(custom.wingLeft??wings[0]):''],
     ...(hand.outside?[['handLeft',hand.left]]:[]),
     ...left,
     ['hornLeft',accessories.horns?partValue(custom.hornLeft,horns[0]):''],
@@ -176,10 +212,27 @@ export function composeParts(s){
     ['hornRight',accessories.horns?partValue(custom.hornRight,horns[1]):''],
     ...right,
     ...(hand.outside?[['handRight',hand.right]]:[]),
-    ['wingRight',accessories.wings?partValue(custom.wingRight,wings[1]):''],
-    ['tail',accessories.tail?partValue(custom.tail,tail):''],
-    ['suffix',face.suffix]
-  ];
+    ['wingRight',accessories.wings?(custom.wingRight??wings[1]):''],
+    ...(tailLeft?[]:[['tail',tailText]]),
+    ['suffix',suffix]
+  ]));
+}
+// 2026-11-28 界（拾报 bug：自己输入眼睛 0 0，显示成「0 0ﻌ」）：ﻌ、ڡ 是阿拉伯字母（从右往左），
+// 紧跟在它后面的数字会被浏览器当成阿拉伯数字一起倒排，右眼就跑到嘴巴前面去了。
+// 只在「从右往左的字 + 空格 + 数字」这种组合时，在中间塞一个看不见的 LRM（U+200E），平时输出不变。
+const RTL_THEN_DIGIT=/([\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFC])(\s*)(?=[0-9\u00B2\u00B3\u00B9\u2070\u2074-\u2079\u2080-\u2089\u0660-\u0669\u06F0-\u06F9\uFF10-\uFF19])/gu;
+export function fixBidi(text){return text.replace(RTL_THEN_DIGIT,'$1\u200e$2')}
+const RTL_END=/[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFC]\s*$/u, DIGIT_START=/^\s*[0-9\u00B2\u00B3\u00B9\u2070\u2074-\u2079\u2080-\u2089\u0660-\u0669\u06F0-\u06F9\uFF10-\uFF19]/u;
+// 分段版：预览是按零件一段段画的，所以在「从右往左的那一段」末尾补 LRM，而不是改整串。
+function fixBidiSegments(segments){
+  for(let i=0;i<segments.length;i++){
+    const [key,text]=segments[i];
+    if(!text||!RTL_END.test(text))continue;
+    let rest='';
+    for(let j=i+1;j<segments.length&&!rest.trim();j++)rest+=segments[j][1]||'';
+    if(DIGIT_START.test(rest))segments[i]=[key,text+'\u200e'];
+  }
+  return segments;
 }
 export function compose(s){return joinSegments(composeParts(s))}
 export function randomState(family=null,mood=null,rng=Math.random){const pick=a=>a[Math.floor(rng()*a.length)];const indexes=(key,fn)=>PARTS[key].map((v,i)=>({v,i})).filter(x=>!x.v.hidden&&(!fn||fn(x.v))).map(x=>x.i);return {ears:pick(indexes('ears',family?v=>v.family===family:null)),eyes:pick(indexes('eyes',mood?v=>v.mood===mood:null)),mouth:pick(indexes('mouth')),decor:pick(indexes('decor')),custom:{}}}
@@ -205,9 +258,9 @@ export const ANIMAL_LOOKS=ANIMALS.map(animal=>({
   id:animal.id,name:animal.name+'团子',
   state:Object.assign(cloneState(DEFAULT),{ears:animal.earIndex,mouth:animal.mouthIndex})
 }));
-export function validState(s){return !!s&&(s.spacing===undefined||s.spacing===''||s.spacing===' ')&&['ears','eyes','mouth','decor'].every(k=>Number.isInteger(s[k])&&s[k]>=0&&s[k]<PARTS[k].length)&&(!s.accessories||(typeof s.accessories==='object'&&Object.entries(s.accessories).every(([k,v])=>hasOwn(ACCESSORIES,k)&&Number.isInteger(v)&&v>=0&&v<ACCESSORIES[k].length)))&&(!s.custom||Object.entries(s.custom).every(([k,v])=>['left','right','eyeLeft','eyeRight','mouth','prefix','suffix','blushLeft','blushRight','hornLeft','hornRight','wingLeft','wingRight','tail','leftOuter','leftFrame','leftInner','rightInner','rightFrame','rightOuter','handLeft','handRight'].includes(k)&&typeof v==='string'&&Array.from(v).length<=16&&!/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(v)))}
-export function readFavorites(storage){try{const data=JSON.parse(storage.getItem(FAVORITES_KEY)||'[]');return Array.isArray(data)?data.filter(validState).slice(0,500).map(cloneState):[]}catch(error){return []}}
-export function writeFavorites(storage,list){try{storage.setItem(FAVORITES_KEY,JSON.stringify(list));return true}catch(error){return false}}
+export function validState(s){return !!s&&(!s.order||(Array.isArray(s.order)&&s.order.length<=40&&s.order.every(k=>ORDER_KEYS.includes(k))))&&(!s.sides||(typeof s.sides==='object'&&Object.entries(s.sides).every(([k,v])=>['decor','tail'].includes(k)&&['left','right'].includes(v))))&&(s.spacing===undefined||s.spacing===''||s.spacing===' ')&&['ears','eyes','mouth','decor'].every(k=>Number.isInteger(s[k])&&s[k]>=0&&s[k]<PARTS[k].length)&&(!s.accessories||(typeof s.accessories==='object'&&Object.entries(s.accessories).every(([k,v])=>Object.hasOwn(ACCESSORIES,k)&&Number.isInteger(v)&&v>=0&&v<ACCESSORIES[k].length)))&&(!s.custom||Object.entries(s.custom).every(([k,v])=>['left','right','eyeLeft','eyeRight','mouth','prefix','suffix','blushLeft','blushRight','hornLeft','hornRight','wingLeft','wingRight','tail','leftOuter','leftFrame','leftInner','rightInner','rightFrame','rightOuter','handLeft','handRight'].includes(k)&&typeof v==='string'&&Array.from(v).length<=16&&!/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(v)))}
+export function readFavorites(storage){try{const data=JSON.parse(storage.getItem(FAVORITES_KEY)||'[]');return Array.isArray(data)?data.filter(validState).slice(0,500).map(cloneState):[]}catch{return []}}
+export function writeFavorites(storage,list){try{storage.setItem(FAVORITES_KEY,JSON.stringify(list));return true}catch{return false}}
 
 // 2026-11-23 界（拾说「你现在用的这个也好可爱」）：把 ٩(ˊᗜˋ*)و 拆成零件加进来，只往后追加，不改已有编号
 const cheerEyes=addPart('eyes',{name:'弯弯笑眼',v:['ˊ','ˋ'],mood:'开心'});
@@ -352,3 +405,84 @@ FRESH_LOOKS.push(
  {name:'斯文团子',expected:'ˋ⎚⤚⎚ˊ',state:{ears:noEars,eyes:armGlasses,mouth:5,decor:0}},
  {name:'蝴蝶结团子',expected:'꒰ྀི ˶• ᴗ •˶ ꒱ྀི',state:{ears:bowEars,eyes:0,mouth:2,decor:1}}
 );
+
+// 2026-11-28 界（拾：「给所有的小部件都加一个可以自己塞素材的地方……只有用户主动往塞素材的地方塞素材，才会被留下来」）
+// 「自己输入」仍是一次性的小修改；只有点了「塞进素材区」的才存进浏览器（localStorage），出现在那一格最前面，随机也会抽到。
+export const MY_PARTS_KEY='zizishou:my-parts';
+export const STASH_SLOTS={eyes:['eyeLeft','eyeRight'],mouth:['mouth'],ears:['left','right'],decor:['prefix','blushLeft','blushRight','suffix'],hands:['handLeft','handRight'],horns:['hornLeft','hornRight'],tail:['tail'],wings:['wingLeft','wingRight']};
+const STASH_CLEARS={eyes:['eyeLeft','eyeRight'],mouth:['mouth'],ears:['left','right','leftOuter','leftFrame','leftInner','rightInner','rightFrame','rightOuter'],decor:['prefix','suffix','blushLeft','blushRight'],hands:['handLeft','handRight'],horns:['hornLeft','hornRight'],tail:['tail'],wings:['wingLeft','wingRight']};
+export const MY_PARTS_MAX=24;
+const STASH_BAD=/[\u0000-\u001f\u007f‪-‮⁦-⁩]/gu;
+export function cleanStash(text,max=16){return Array.from(String(text??'').replace(STASH_BAD,'')).slice(0,max).join('')}
+export function newStashId(){return Date.now().toString(36)+Math.random().toString(36).slice(2,6)}
+function validEntry(kind,e){
+  if(!e||typeof e!=='object'||!e.v||typeof e.v!=='object')return null;
+  const v={};
+  for(const slot of STASH_SLOTS[kind]){const x=e.v[slot];if(typeof x==='string'){const c=cleanStash(x);if(c.trim())v[slot]=c}}
+  if(!Object.keys(v).length)return null;
+  return {id:/^[a-z0-9]{4,20}$/.test(e.id||'')?e.id:newStashId(),v,name:cleanStash(e.name,12).trim()};
+}
+export function emptyMyParts(){return Object.fromEntries(Object.keys(STASH_SLOTS).map(k=>[k,[]]))}
+export function readMyParts(storage){
+  const mine=emptyMyParts();
+  try{
+    const raw=JSON.parse(storage?.getItem(MY_PARTS_KEY)||'{}');
+    for(const kind of Object.keys(STASH_SLOTS)){
+      if(!Array.isArray(raw?.[kind]))continue;
+      mine[kind]=raw[kind].map(e=>validEntry(kind,e)).filter(Boolean).slice(0,MY_PARTS_MAX);
+    }
+  }catch{}
+  return mine;
+}
+export function writeMyParts(storage,mine){try{storage.setItem(MY_PARTS_KEY,JSON.stringify(mine));return true}catch{return false}}
+const entryKey=v=>JSON.stringify(Object.keys(v).sort().map(k=>[k,v[k]]));
+export function addMyPart(mine,kind,values,name=''){
+  const entry=validEntry(kind,{v:values,name});
+  if(!entry)return {mine,result:'empty'};
+  const list=mine[kind]||[];
+  if(list.some(e=>entryKey(e.v)===entryKey(entry.v)))return {mine,result:'duplicate'};
+  return {mine:{...mine,[kind]:[entry,...list].slice(0,MY_PARTS_MAX)},result:'added',entry};
+}
+export function removeMyPart(mine,kind,index){return {...mine,[kind]:(mine[kind]||[]).filter((_,i)=>i!==index)}}
+export function stashSample(kind,v){const parts=STASH_SLOTS[kind].map(slot=>v[slot]).filter(x=>x!==undefined);return parts.join(kind==='ears'||Object.hasOwn(ACCESSORIES,kind)?'‎ ◦ ‎':' ')}
+export function applyMyPart(s,kind,entry){
+  const next=cloneState(s);
+  for(const slot of STASH_CLEARS[kind])delete next.custom[slot];
+  Object.assign(next.custom,entry.v);
+  if(Object.hasOwn(ACCESSORIES,kind)&&!next.accessories[kind]){
+    const items=ACCESSORIES[kind];
+    let i=items.findIndex((x,j)=>j>0&&x.pos!=='in');if(i<0)i=1;
+    next.accessories[kind]=i;
+  }
+  return next;
+}
+// 随机（拾 01:06：「权重就跟里面的素材一样」）：自己塞的素材和现成零件一起抽签，一视同仁。
+// 配件只有在随机戴上时才参与抽签（角本来就不随机戴）。
+export function sprinkleMyParts(s,mine,rng=Math.random){
+  let next=s;
+  for(const kind of ['eyes','mouth','ears','decor']){const list=mine?.[kind]||[];if(!list.length)continue;const m=PARTS[kind].filter(x=>!x.hidden).length;if(rng()<list.length/(list.length+m))next=applyMyPart(next,kind,list[Math.floor(rng()*list.length)])}
+  for(const kind of ['hands','tail','wings']){const list=mine?.[kind]||[];if(!list.length||!next.accessories?.[kind])continue;const m=ACCESSORIES[kind].length-1;if(rng()<list.length/(list.length+m))next=applyMyPart(next,kind,list[Math.floor(rng()*list.length)])}
+  return next;
+}
+
+// 2026-11-28 拾：「随机的时候是可以左右都放的。尾巴默认放右边」——随机出来的单边装饰、尾巴各一半机会换到另一边。
+export function decorSideOf(s){const v=values(s);return oneSide(v.prefix,v.suffix)}
+export function randomSides(s,rng=Math.random){
+  const next=cloneState(s);const sides={};
+  const native=decorSideOf(next);
+  if(native&&rng()<.5)sides.decor=native==='left'?'right':'left';
+  // 拾 01:37：尾巴放左边接不上，随机时一律在右边；只有用户自己点才换到左边
+  if(Object.keys(sides).length)next.sides=sides;else delete next.sides;
+  return next;
+}
+// 点一下换边：返回换好边的新状态；不是单边的返回 null
+export function flipSide(s,kind){
+  const next=cloneState(s);const sides={...(next.sides||{})};
+  if(kind==='decor'){const native=decorSideOf(next);if(!native)return null;const cur=sides.decor||native;sides.decor=cur==='left'?'right':'left';if(sides.decor===native)delete sides.decor}
+  else if(kind==='tail'){if(!next.accessories?.tail)return null;if(sides.tail==='left')delete sides.tail;else sides.tail='left';
+    if(Array.isArray(next.order)){const o=next.order.filter(k=>k!=='tail');if(sides.tail==='left'){const i=o.indexOf('prefix');o.splice(i+1,0,'tail')}else{const i=o.indexOf('suffix');o.splice(i<0?o.length:i,0,'tail')}next.order=o}}
+  else return null;
+  if(Object.keys(sides).length)next.sides=sides;else delete next.sides;
+  return next;
+}
+export function currentSide(s,kind){if(kind==='tail')return s.sides?.tail==='left'?'left':'right';const n=decorSideOf(s);return n?(s.sides?.decor||n):null}
